@@ -2,8 +2,8 @@ name: Five9 Transcript Extractor
 
 on:
   schedule:
-    - cron: '37 * * * *'  # Runs once an hour at minute 37 (UTC)
-  workflow_dispatch:      # Allows manual triggers from the GitHub Actions UI
+    - cron: '37 */3 * * *'  # Runs every 3 hours at minute 37 (UTC)
+  workflow_dispatch:        # Allows manual triggers from the GitHub Actions UI
 
 # Prevents multiple concurrent runs from interfering with each other
 concurrency:
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   run-extractor:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 120
 
     steps:
       - name: Checkout Code
@@ -39,7 +39,7 @@ jobs:
         run: |
           echo "${{ secrets.CLIENT_SECRET_JSON }}" | tr -d ' \t\r\n' | base64 --decode > client_secret.json
 
-      # Cache Playwright login state so it doesn't have to log in from scratch every hour
+      # Cache Playwright login state so it doesn't have to log in from scratch every run
       - name: Cache Playwright State
         uses: actions/cache@v4
         with:
@@ -57,7 +57,7 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           HEADLESS_MODE: "true"
         run: |
-          python fetch_transcripts.py
+          python -u fetch_transcripts.py
 
       # ALWAYS upload screenshots (both error and debug) so we can see what the bot sees
       - name: Upload Screenshots
