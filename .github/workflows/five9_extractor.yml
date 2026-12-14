@@ -1,8 +1,6 @@
 name: Five9 Transcript Extractor
 
 on:
-  schedule:
-    - cron: '37 */3 * * *'  # Runs every 3 hours at minute 37 (UTC)
   workflow_dispatch:        # Allows manual triggers from the GitHub Actions UI
 
 # Prevents multiple concurrent runs from interfering with each other
