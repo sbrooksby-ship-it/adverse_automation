@@ -18,6 +18,31 @@ HANDLED_FOLDER_ID = "1I4Xfnuvm31-rhEXypFVqFkpqzjR-a5nU"
 CLIENT_SECRET_FILE = "client_secret.json"
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
+# --- STRICT FILTER RULES (RULE OF LAW) ---
+ALLOWED_SKILL = "customer care"
+ALLOWED_CAMPAIGN = "customer care"
+MIN_TALK_TIME = 100  # Strictly longer than 100 seconds (>)
+
+EXCLUDED_DISPOSITIONS = {
+    "dropped call",
+    "agent error",
+    "transferred to 3rd party",
+    "cx disconnected",
+    "unlvm - outreach",
+    "unable to lvm",
+    "wrong number",
+    "vm processed",
+    "voicemail processed",
+    "unable to talk",
+    "queue callback lvm",
+    "not cx",
+    "lvm - outreach",
+    "lvm",
+    "could not transfer",
+    "callback scheduled",
+    "call muted",
+}
+
 
 def get_drive_service():
     """Authenticates using stored token or initiates OAuth flow."""
@@ -134,7 +159,7 @@ def run_hourly_extraction():
             page.wait_for_timeout(1000)
 
             # =========================================================
-            # --- UPDATED FILTERS FROM CODEGEN ---
+            # --- BEST-EFFORT UI FILTERS (FALLBACK ENFORCED BELOW) ---
             # =========================================================
             print("Applying custom data filters...")
 
@@ -219,34 +244,65 @@ def run_hourly_extraction():
             print("Saved debug_grid_state.png - Check artifacts to see the filtered table.")
 
             # --- ITERATIVE SCROLL AND PROCESS LOOP ---
-            print("Processing virtualized grid items...")
+            print("Processing virtualized grid items (strict Python filtering enabled)...")
             processed_call_ids = set()
             consecutive_empty_scrolls = 0
 
             while consecutive_empty_scrolls < 8:
-                visible_ids = grid_frame.locator("button, a, [role='button']").evaluate_all(r"""
-                    (elements) => elements
-                        .map(el => el.innerText.trim())
-                        .map(text => {
-                            let match = text.match(/\b(\d{7})\b/);
-                            return match ? match[1] : null;
-                        })
-                        .filter(id => id !== null)
+                visible_rows = grid_frame.locator("[role='row'], tr").evaluate_all(r"""
+                    (rows) => rows.map(row => {
+                        const cells = Array.from(row.querySelectorAll("[role='gridcell'], td"))
+                            .map(c => (c.innerText || "").trim());
+                        const idMatch = row.innerText.match(/\b(\d{7})\b/);
+                        return idMatch ? { call_id: idMatch[1], cells } : null;
+                    }).filter(r => r !== null)
                 """)
 
-                unprocessed_ids = [cid for cid in visible_ids if cid not in processed_call_ids]
+                unprocessed = [r for r in visible_rows if r["call_id"] not in processed_call_ids]
 
-                if unprocessed_ids:
-                    call_id = unprocessed_ids[0]
+                if unprocessed:
+                    row_info = unprocessed[0]
+                    call_id = row_info["call_id"]
+                    cells = row_info["cells"]
                     processed_call_ids.add(call_id)
                     consecutive_empty_scrolls = 0
 
-                    print(f"\n--- Processing Call ID: {call_id} ---")
+                    # Column mapping based on your screenshot:
+                    # [0]=row#, [1]=Call ID, [2]=Channel, [3]=Start Date, [4]=Campaign Name,
+                    # [5]=Skill Name, [6]=Agent Name, [7]=Contact Number, [8]=Disposition Name, [9]=Talk Time (sec)
+                    campaign_name = cells[4] if len(cells) > 4 else ""
+                    skill_name = cells[5] if len(cells) > 5 else ""
+                    disposition = cells[8] if len(cells) > 8 else ""
+                    talk_time_raw = cells[9] if len(cells) > 9 else "0"
+                    talk_time = int(re.sub(r"\D", "", talk_time_raw) or 0)
 
-                    if is_already_in_drive(drive_service, call_id):
-                        print(f"Skipping Call ID {call_id} (Already exists in Google Drive).")
+                    print(
+                        f"\n--- Checking {call_id} | Campaign: '{campaign_name}' | "
+                        f"Skill: '{skill_name}' | Disp: '{disposition}' | Talk: {talk_time}s ---"
+                    )
+
+                    # --- STRICT RULE OF LAW ---
+                    if ALLOWED_CAMPAIGN not in campaign_name.lower():
+                        print(f"Skipping {call_id}: Campaign '{campaign_name}' does not include 'Customer Care'.")
                         continue
 
+                    if ALLOWED_SKILL not in skill_name.lower():
+                        print(f"Skipping {call_id}: Skill '{skill_name}' does not include 'Customer Care'.")
+                        continue
+
+                    if talk_time <= MIN_TALK_TIME:
+                        print(f"Skipping {call_id}: Talk time {talk_time}s is not longer than {MIN_TALK_TIME}s.")
+                        continue
+
+                    if disposition.strip().lower() in EXCLUDED_DISPOSITIONS:
+                        print(f"Skipping {call_id}: Excluded disposition '{disposition}'.")
+                        continue
+
+                    if is_already_in_drive(drive_service, call_id):
+                        print(f"Skipping {call_id}: Already exists in Google Drive.")
+                        continue
+
+                    # --- ONLY REACHES HERE IF ALL RULES PASS ---
                     try:
                         btn = grid_frame.get_by_role("button", name=re.compile(call_id)).first
                         if btn.count() == 0:
