@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 
 
 FIVE9_USER = "div5vcc@bonadmin.com"
-FIVE9_PASS = "PASTE_ROTATED_PASSWORD_HERE"
+FIVE9_PASS = "Div5Rules!"
 GOOGLE_FOLDER_ID = os.environ.get("GOOGLE_FOLDER_ID", "1H5jrB7bxLLoneHY1GsG3aBsHKmMygvzZ")
 HANDLED_FOLDER_ID = os.environ.get("HANDLED_FOLDER_ID", "1I4Xfnuvm31-rhEXypFVqFkpqzjR-a5nU")
 CLIENT_SECRET_FILE = os.environ.get("CLIENT_SECRET_FILE", "client_secret.json")
