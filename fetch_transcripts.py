@@ -52,14 +52,27 @@ def get_drive_service():
     return build("drive", "v3", credentials=creds)
 
 
-def is_already_in_drive(drive, call_id):
-    # Preserve the existing duplicate-check behavior in both folders.
+def existing_call_ids(drive):
     query = (
         f"('{GOOGLE_FOLDER_ID}' in parents or '{HANDLED_FOLDER_ID}' in parents) "
-        f"and name contains '{call_id}' and trashed = false"
+        "and trashed = false"
     )
-    results = drive.files().list(q=query, fields="files(id, name)", pageSize=1).execute()
-    return bool(results.get("files", []))
+    ids = set()
+    page_token = None
+    while True:
+        results = drive.files().list(
+            q=query, fields="nextPageToken,incompleteSearch,files(name)",
+            pageSize=1000, pageToken=page_token,
+        ).execute()
+        if results.get("incompleteSearch"):
+            raise RuntimeError("Drive file search was incomplete; duplicate check cannot be trusted.")
+        for file in results.get("files", []):
+            match = re.fullmatch(r".*_(\d{7,})\.txt", file["name"], re.I)
+            if match:
+                ids.add(match.group(1))
+        page_token = results.get("nextPageToken")
+        if not page_token:
+            return ids
 
 
 def upload_transcript_to_drive(drive, filename, content):
@@ -144,6 +157,18 @@ def download_transcript(grid, transcripts_frame, page, call_id):
         button = grid.get_by_role("button", name=re.compile(rf"\b{re.escape(call_id)}\b")).first
         button.evaluate("(element) => element.scrollIntoView({block: 'center', inline: 'nearest'})", timeout=5000)
         page.wait_for_timeout(800)
+        box = button.bounding_box(timeout=5000)
+        if box is None:
+            raise RuntimeError("Call button is not visible.")
+        viewport = page.viewport_size
+        if viewport is None:
+            raise RuntimeError("Browser viewport size is unavailable.")
+        offset = min(200, max(0, box["y"] - (viewport["height"] - 300)))
+        if offset:
+            grid.locator(f'[{SCROLLER_ATTRIBUTE}="true"]').evaluate(
+                "(element, offset) => { element.scrollTop += offset; }", offset
+            )
+            page.wait_for_timeout(1000)
         button.click(timeout=8000)
         page.wait_for_timeout(1000)
         stage = "opening View Transcript"
@@ -195,6 +220,8 @@ def run_hourly_extraction():
     if DATE_FILTER not in ("Today", "Yesterday"):
         raise ValueError("FIVE9_DATE_FILTER must be Today or Yesterday.")
     drive = get_drive_service()
+    drive_call_ids = existing_call_ids(drive)
+    print(f"Drive duplicate index: {len(drive_call_ids)} call IDs in accessible source and handled folders.", flush=True)
     counts = Counter()
     processed_ids = set()
     observed_rows = set()
@@ -203,9 +230,9 @@ def run_hourly_extraction():
         browser = playwright.chromium.launch(headless=HEADLESS)
         try:
             if os.path.exists("state.json"):
-                context = browser.new_context(storage_state="state.json", accept_downloads=True)
+                context = browser.new_context(storage_state="state.json", accept_downloads=True, viewport={"width": 1280, "height": 1200})
             else:
-                context = browser.new_context(accept_downloads=True)
+                context = browser.new_context(accept_downloads=True, viewport={"width": 1280, "height": 1200})
             page = context.new_page()
             page.goto("https://admin.us.five9.net/", wait_until="networkidle")
             page.wait_for_timeout(3000)
@@ -267,7 +294,7 @@ def run_hourly_extraction():
                         counts["excluded_disposition"] += 1
                     else:
                         counts["eligible"] += 1
-                        if is_already_in_drive(drive, call_id):
+                        if call_id in drive_call_ids:
                             counts["already_in_drive"] += 1
                         else:
                             filename, content = download_transcript(grid, transcripts_frame, page, call_id)
@@ -277,10 +304,11 @@ def run_hourly_extraction():
                                 status = getattr(getattr(error, "resp", None), "status", None)
                                 detail = f", HTTP {status}" if isinstance(status, int) else ""
                                 raise RuntimeError(f"Call {call_id}: Drive upload failed ({type(error).__name__}{detail}). Rerun to retry.") from error
+                            drive_call_ids.add(call_id)
                             counts["uploaded"] += 1
                     processed_ids.add(call_id)
                     if len(processed_ids) % 25 == 0:
-                        print(f"Checked {len(processed_ids)} unique calls; uploaded {counts['uploaded']}.", flush=True)
+                        print(f"Checked {len(processed_ids)} unique calls; uploaded {counts['uploaded']}; already in Drive {counts['already_in_drive']}.", flush=True)
                     bottom_checks = 0
                     continue
 
