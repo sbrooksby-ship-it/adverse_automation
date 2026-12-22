@@ -3,6 +3,7 @@ import pickle
 import re
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -34,6 +35,59 @@ EXCLUDED_DISPOSITIONS = {
 
 SCROLLER_ATTRIBUTE = "data-transcript-extractor-scroll"
 ROW_SELECTOR = "[role='row'], tr"
+
+
+def scan_table(grid, page, on_row=None):
+    rows_by_number = {}
+    set_scroll_position(grid, 0)
+    page.wait_for_timeout(2000)
+    stable_since = None
+    signature = None
+    deadline = time.monotonic() + 1800
+    while time.monotonic() < deadline:
+        rows = visible_rows(grid)
+        if not rows:
+            raise RuntimeError("No readable table rows; scan is incomplete.")
+        state = set_scroll_position(grid, grid.locator(
+            f'[{SCROLLER_ATTRIBUTE}="true"]'
+        ).evaluate("(element) => element.scrollTop"))
+        for row in rows:
+            number = row["row_number"]
+            previous = rows_by_number.get(number)
+            if previous is not None and previous != row:
+                raise RuntimeError("Table rows changed during the scan; rerun against a stable report.")
+            rows_by_number[number] = row
+        if on_row is not None:
+            processing_started = time.monotonic()
+            for row in rows:
+                set_scroll_position(grid, state["top"])
+                page.wait_for_timeout(500)
+                on_row(row)
+            deadline += time.monotonic() - processing_started
+            set_scroll_position(grid, state["top"])
+            page.wait_for_timeout(500)
+        loading = grid.locator('[aria-busy="true"], [role="progressbar"]').all()
+        busy = any(item.is_visible() for item in loading)
+        current = (len(rows_by_number), max(rows_by_number), state["height"], state["client"])
+        at_bottom = state["top"] + state["client"] >= state["height"] - 2
+        if busy or not at_bottom or current != signature:
+            stable_since = None
+        signature = current
+        if at_bottom and not busy:
+            if stable_since is None:
+                stable_since = time.monotonic()
+                print(f"Checking table end: {len(rows_by_number)} rows observed; last row {max(rows_by_number)}.", flush=True)
+            elif time.monotonic() - stable_since >= 20:
+                if 1 not in rows_by_number or len(rows_by_number) != max(rows_by_number):
+                    raise RuntimeError("Table row numbers contain gaps; scan is incomplete.")
+                return rows_by_number
+            set_scroll_position(grid, max(0, state["top"] - min(100, state["client"] // 4)))
+            page.wait_for_timeout(500)
+            set_scroll_position(grid, state["top"])
+        else:
+            set_scroll_position(grid)
+        page.wait_for_timeout(2000)
+    raise RuntimeError("Table scan exceeded 30 minutes; extraction is incomplete.")
 
 
 def get_drive_service():
@@ -224,7 +278,10 @@ def run_hourly_extraction():
     print(f"Drive duplicate index: {len(drive_call_ids)} call IDs in accessible source and handled folders.", flush=True)
     counts = Counter()
     processed_ids = set()
-    observed_rows = set()
+    expected_text = os.environ.get("FIVE9_EXPECTED_ROWS", "").strip()
+    if expected_text and (not expected_text.isdigit() or int(expected_text) < 1):
+        raise ValueError("FIVE9_EXPECTED_ROWS must be a positive whole number.")
+    expected_rows = int(expected_text) if expected_text else None
     extraction_completed = False
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=HEADLESS)
@@ -267,73 +324,68 @@ def run_hourly_extraction():
 
             if not find_scroller(grid):
                 raise RuntimeError("Could not identify a scrollable transcript table with visible rows; extraction is incomplete.")
-            set_scroll_position(grid, 0)
-            page.wait_for_timeout(2000)
-            bottom_checks = 0
-            while True:
-                rows = visible_rows(grid)
-                if not rows:
-                    raise RuntimeError("No readable rows in the transcript table; extraction is incomplete.")
-                observed_rows.update(row["row_number"] for row in rows)
-                pending = next((row for row in rows if row["call_id"] not in processed_ids), None)
-                if pending:
-                    call_id = pending["call_id"]
-                    campaign = pending["campaign"].lower()
-                    skill = pending["skill"].lower()
-                    disposition = pending["disposition"].strip().lower()
-                    talk_text = pending["talk_time"].replace(",", "").strip()
-                    if not talk_text.isdigit():
-                        raise RuntimeError(f"Unrecognized talk time for call {call_id}; extraction is incomplete.")
-                    if ALLOWED_CAMPAIGN not in campaign:
-                        counts["excluded_campaign"] += 1
-                    elif ALLOWED_SKILL not in skill:
-                        counts["excluded_skill"] += 1
-                    elif int(talk_text) <= MIN_TALK_TIME:
-                        counts["excluded_duration"] += 1
-                    elif disposition in EXCLUDED_DISPOSITIONS:
-                        counts["excluded_disposition"] += 1
+            print("Phase 1: scanning rows without opening transcripts.", flush=True)
+            scanned = scan_table(grid, page)
+            unique_ids = {row["call_id"] for row in scanned.values()}
+            print(f"Scan: {len(scanned)} rows; {len(unique_ids)} distinct call IDs; {len(scanned) - len(unique_ids)} repeated-ID rows.", flush=True)
+            if expected_rows is not None and len(scanned) != expected_rows:
+                raise RuntimeError(f"Expected {expected_rows} Five9 rows but scanned {len(scanned)}; extraction is incomplete.")
+            print("Phase 2: processing the scanned calls.", flush=True)
+
+            def process_row(pending):
+                if scanned.get(pending["row_number"]) != pending:
+                    raise RuntimeError("Report changed between scanning and processing; rerun against a stable report.")
+                call_id = pending["call_id"]
+                if call_id in processed_ids:
+                    return
+                campaign = pending["campaign"].lower()
+                skill = pending["skill"].lower()
+                disposition = pending["disposition"].strip().lower()
+                talk_text = pending["talk_time"].replace(",", "").strip()
+                if not talk_text.isdigit():
+                    raise RuntimeError(f"Unrecognized talk time for call {call_id}; extraction is incomplete.")
+                if ALLOWED_CAMPAIGN not in campaign:
+                    counts["excluded_campaign"] += 1
+                elif ALLOWED_SKILL not in skill:
+                    counts["excluded_skill"] += 1
+                elif int(talk_text) <= MIN_TALK_TIME:
+                    counts["excluded_duration"] += 1
+                elif disposition in EXCLUDED_DISPOSITIONS:
+                    counts["excluded_disposition"] += 1
+                else:
+                    counts["eligible"] += 1
+                    if call_id in drive_call_ids:
+                        counts["already_in_drive"] += 1
                     else:
-                        counts["eligible"] += 1
-                        if call_id in drive_call_ids:
-                            counts["already_in_drive"] += 1
-                        else:
-                            filename, content = download_transcript(grid, transcripts_frame, page, call_id)
-                            try:
-                                upload_transcript_to_drive(drive, filename, content)
-                            except Exception as error:
-                                status = getattr(getattr(error, "resp", None), "status", None)
-                                detail = f", HTTP {status}" if isinstance(status, int) else ""
-                                raise RuntimeError(f"Call {call_id}: Drive upload failed ({type(error).__name__}{detail}). Rerun to retry.") from error
-                            drive_call_ids.add(call_id)
-                            counts["uploaded"] += 1
-                    processed_ids.add(call_id)
-                    if len(processed_ids) % 25 == 0:
-                        print(f"Checked {len(processed_ids)} unique calls; uploaded {counts['uploaded']}; already in Drive {counts['already_in_drive']}.", flush=True)
-                    bottom_checks = 0
-                    continue
+                        filename, content = download_transcript(grid, transcripts_frame, page, call_id)
+                        try:
+                            upload_transcript_to_drive(drive, filename, content)
+                        except Exception as error:
+                            status = getattr(getattr(error, "resp", None), "status", None)
+                            detail = f", HTTP {status}" if isinstance(status, int) else ""
+                            raise RuntimeError(f"Call {call_id}: Drive upload failed ({type(error).__name__}{detail}). Rerun to retry.") from error
+                        drive_call_ids.add(call_id)
+                        counts["uploaded"] += 1
+                processed_ids.add(call_id)
+                if len(processed_ids) % 25 == 0:
+                    print(f"Checked {len(processed_ids)} unique calls; uploaded {counts['uploaded']}; already in Drive {counts['already_in_drive']}.", flush=True)
 
-                before = set_scroll_position(grid)
-                page.wait_for_timeout(2000)
-                after = grid.locator(f'[{SCROLLER_ATTRIBUTE}="true"]').evaluate(
-                    "(element) => ({top: element.scrollTop, height: element.scrollHeight, client: element.clientHeight})"
-                )
-                at_bottom = after["top"] + after["client"] >= after["height"] - 2
-                if at_bottom:
-                    bottom_checks += 1
-                    if bottom_checks >= 3:
-                        if 1 not in observed_rows or len(observed_rows) != max(observed_rows):
-                            raise RuntimeError("Table row numbers contain gaps; extraction is incomplete.")
-                        break
-                elif after["top"] <= before["previous"]:
-                    raise RuntimeError("Table scroll stopped before the bottom; extraction is incomplete.")
-
-            print("Extraction reached the table's reported bottom.")
+            processed_rows = scan_table(grid, page, process_row)
+            if processed_rows != scanned or processed_ids != unique_ids:
+                raise RuntimeError("Processing did not cover the scanned report; extraction is incomplete.")
+            print(f"Rows observed: {len(scanned)}; repeated-ID rows: {len(scanned) - len(unique_ids)}.")
             page.screenshot(path="debug_grid_complete.png", full_page=True)
             print("Saved debug_grid_complete.png.", flush=True)
             print(f"Unique calls checked: {len(processed_ids)}")
             for name in ("eligible", "uploaded", "already_in_drive", "excluded_campaign",
                          "excluded_skill", "excluded_duration", "excluded_disposition"):
                 print(f"{name}: {counts[name]}")
+            if expected_rows is None:
+                raise RuntimeError(
+                    "All scanned calls processed, but full-report completeness is UNVERIFIED. "
+                    "Set FIVE9_EXPECTED_ROWS to the row count from the same Five9 report to verify it."
+                )
+            print(f"Verified against expected Five9 row count: {expected_rows}.")
             extraction_completed = True
         finally:
             if not extraction_completed and "page" in locals() and not page.is_closed():
@@ -351,4 +403,3 @@ if __name__ == "__main__":
     except Exception as error:
         print(f"Extraction failed: {error}", file=sys.stderr)
         sys.exit(1)
-
