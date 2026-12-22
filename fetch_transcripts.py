@@ -142,17 +142,12 @@ def download_transcript(grid, transcripts_frame, page, call_id):
     opened = False
     try:
         button = grid.get_by_role("button", name=re.compile(rf"\b{re.escape(call_id)}\b")).first
-        button.scroll_into_view_if_needed(timeout=5000)
-        button.click(force=True, timeout=8000)
+        button.evaluate("(element) => element.scrollIntoView({block: 'center', inline: 'nearest'})", timeout=5000)
+        page.wait_for_timeout(800)
+        button.click(timeout=8000)
         page.wait_for_timeout(1000)
         stage = "opening View Transcript"
         menu = grid.get_by_role("menuitem", name=re.compile("View Transcript", re.I)).first
-        if not menu.is_visible():
-            page.mouse.move(500, 400)
-            page.mouse.wheel(delta_x=0, delta_y=250)
-            page.wait_for_timeout(800)
-            button.click(force=True, timeout=8000)
-            page.wait_for_timeout(1000)
         menu.click(timeout=8000)
         opened = True
         stage = "waiting for the transcript view"
@@ -328,3 +323,4 @@ if __name__ == "__main__":
     except Exception as error:
         print(f"Extraction failed: {error}", file=sys.stderr)
         sys.exit(1)
+
