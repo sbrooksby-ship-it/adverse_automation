@@ -13,10 +13,10 @@ from googleapiclient.http import MediaInMemoryUpload
 from playwright.sync_api import sync_playwright
 
 
-FIVE9_USER = os.environ.get("div5vcc@bonadmin.com")
-FIVE9_PASS = os.environ.get("Div5Rules!")
+FIVE9_USER = "div5vcc@bonadmin.com"
+FIVE9_PASS = "Div5Rules!"
 GOOGLE_FOLDER_ID = os.environ.get("GOOGLE_FOLDER_ID", "1H5jrB7bxLLoneHY1GsG3aBsHKmMygvzZ")
-HANDLED_FOLDER_ID = os.environ.get("HANDLED_FOLDER_ID", "1I4Xfnuvm31-rhEXypFVfkpqzjR-a5nU")
+HANDLED_FOLDER_ID = os.environ.get("HANDLED_FOLDER_ID", "1I4Xfnuvm31-rhEXypFVqFkpqzjR-a5nU")
 CLIENT_SECRET_FILE = os.environ.get("CLIENT_SECRET_FILE", "client_secret.json")
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 DATE_FILTER = os.environ.get("FIVE9_DATE_FILTER", "Today")
@@ -66,6 +66,81 @@ def upload_transcript_to_drive(drive, filename, content):
     metadata = {"name": filename, "parents": [GOOGLE_FOLDER_ID]}
     media = MediaInMemoryUpload(content.encode("utf-8"), mimetype="text/plain")
     drive.files().create(body=metadata, media_body=media, fields="id").execute()
+
+
+def apply_best_effort_ui_filters(grid, page):
+    """Keep the original UI filter attempts; Python checks remain authoritative."""
+    try:
+        grid.get_by_test_id("filter-token").nth(3).click()
+        page.wait_for_timeout(800)
+
+        if not grid.locator(".FauxCheckbox-sc-1yuna8r-0 > svg").first.is_visible():
+            if grid.get_by_test_id("filter-token").nth(4).is_visible():
+                grid.get_by_test_id("filter-token").nth(4).click()
+                page.wait_for_timeout(800)
+
+        skill_checkbox = grid.locator(
+            '[id="-1815748261"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg'
+        )
+        if skill_checkbox.is_visible():
+            skill_checkbox.click(force=True)
+        else:
+            grid.locator(".FauxCheckbox-sc-1yuna8r-0 > svg").first.click(force=True)
+        grid.get_by_role("button", name="Done").click()
+        page.wait_for_timeout(1000)
+    except Exception as error:
+        print(f"Warning: Issue clicking Skill Name filter: {error}", flush=True)
+
+    try:
+        grid.get_by_role("button", name="is >=").click()
+        page.wait_for_timeout(500)
+        grid.get_by_test_id("single-number").click()
+        grid.get_by_test_id("single-number").fill("90")
+        grid.locator("body").click(force=True)
+        page.wait_for_timeout(1000)
+    except Exception as error:
+        print(f"Warning: Issue setting >= 90 filter: {error}", flush=True)
+
+    try:
+        grid.get_by_role("button", name="is any value").nth(4).click()
+        page.wait_for_timeout(1000)
+        grid.get_by_role("combobox").nth(1).click()
+        page.wait_for_timeout(500)
+        if grid.get_by_role("option", name="doesn't contain", exact=True).is_visible():
+            grid.get_by_role("option", name="doesn't contain", exact=True).click()
+        else:
+            page.keyboard.type("doesn't contain")
+            page.keyboard.press("Enter")
+        page.wait_for_timeout(800)
+
+        if not grid.locator(".FauxCheckbox-sc-1yuna8r-0").first.is_visible():
+            any_value = grid.get_by_label("any value").first
+            if any_value.is_visible():
+                any_value.click()
+            elif grid.get_by_text("any value", exact=True).first.is_visible():
+                grid.get_by_text("any value", exact=True).first.click()
+            page.wait_for_timeout(800)
+
+        selectors = [
+            '.FauxCheckbox-sc-1yuna8r-0 > svg',
+            '.FauxCheckbox-sc-1yuna8r-0.YZEGd > svg',
+            '[id="-1116953908"] > .Flex-sc-1ak395a-0',
+            '[id="898302833"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+            '[id="2085989673"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+            '[id="272370864"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+            '[id="548446974"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+            '[id="75779"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0',
+            '[id="-1670000171"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+            '[id="-1798048617"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+            '[id="1917852010"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+            '[id="1614167563"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
+        ]
+        for selector in selectors:
+            grid.locator(selector).click(force=True)
+        grid.get_by_role("button", name="Done").click()
+        page.wait_for_timeout(1000)
+    except Exception as error:
+        print(f"Warning: Issue setting Disposition filters: {error}", flush=True)
 
 
 def visible_rows(grid):
@@ -169,6 +244,7 @@ def run_hourly_extraction():
     counts = Counter()
     processed_ids = set()
     observed_rows = set()
+    extraction_completed = False
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=HEADLESS)
         try:
@@ -180,8 +256,8 @@ def run_hourly_extraction():
             page.goto("https://admin.us.five9.net/", wait_until="networkidle")
             page.wait_for_timeout(3000)
             if not page.get_by_text("AI Insights").first.is_visible():
-                if not FIVE9_USER or not FIVE9_PASS:
-                    raise RuntimeError("Set FIVE9_USER and FIVE9_PASS as environment secrets before logging in.")
+                if FIVE9_PASS == "PASTE_ROTATED_PASSWORD_HERE":
+                    raise RuntimeError("Replace FIVE9_PASS with the rotated password before logging in.")
                 page.get_by_test_id("input").first.fill(FIVE9_USER)
                 page.get_by_role("button", name="Next").click()
                 page.wait_for_timeout(2000)
@@ -201,10 +277,13 @@ def run_hourly_extraction():
             date_button = grid.get_by_role("button", name=re.compile(r"^(Last 7 Days|Today|Yesterday)$")).first
             date_button.click(timeout=10000)
             grid.get_by_role("menuitem", name=DATE_FILTER, exact=True).click(timeout=10000)
+            apply_best_effort_ui_filters(grid, page)
             grid.get_by_role("button", name="Update").click(timeout=10000)
             page.wait_for_timeout(6000)
             print(f"Date filter: {DATE_FILTER}. Other Five9 UI filters may restrict results.")
             print("Python rules: Customer Care campaign and skill; talk time >100 seconds; excluded dispositions.")
+            page.screenshot(path="debug_grid_state.png", full_page=True)
+            print("Saved debug_grid_state.png.", flush=True)
 
             if not find_scroller(grid):
                 raise RuntimeError("Could not identify a scrollable transcript table with visible rows; extraction is incomplete.")
@@ -266,11 +345,20 @@ def run_hourly_extraction():
                     raise RuntimeError("Table scroll stopped before the bottom; extraction is incomplete.")
 
             print("Extraction reached the table's reported bottom.")
+            page.screenshot(path="debug_grid_complete.png", full_page=True)
+            print("Saved debug_grid_complete.png.", flush=True)
             print(f"Unique calls checked: {len(processed_ids)}")
             for name in ("eligible", "uploaded", "already_in_drive", "excluded_campaign",
                          "excluded_skill", "excluded_duration", "excluded_disposition"):
                 print(f"{name}: {counts[name]}")
+            extraction_completed = True
         finally:
+            if not extraction_completed and "page" in locals() and not page.is_closed():
+                try:
+                    page.screenshot(path="error_screenshot.png", full_page=True)
+                    print("Saved error_screenshot.png.", file=sys.stderr)
+                except Exception:
+                    pass
             browser.close()
 
 
