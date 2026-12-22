@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 
 
 FIVE9_USER = "div5vcc@bonadmin.com"
-FIVE9_PASS = "Div5Rules!"
+FIVE9_PASS = "PASTE_ROTATED_PASSWORD_HERE"
 GOOGLE_FOLDER_ID = os.environ.get("GOOGLE_FOLDER_ID", "1H5jrB7bxLLoneHY1GsG3aBsHKmMygvzZ")
 HANDLED_FOLDER_ID = os.environ.get("HANDLED_FOLDER_ID", "1I4Xfnuvm31-rhEXypFVqFkpqzjR-a5nU")
 CLIENT_SECRET_FILE = os.environ.get("CLIENT_SECRET_FILE", "client_secret.json")
@@ -66,81 +66,6 @@ def upload_transcript_to_drive(drive, filename, content):
     metadata = {"name": filename, "parents": [GOOGLE_FOLDER_ID]}
     media = MediaInMemoryUpload(content.encode("utf-8"), mimetype="text/plain")
     drive.files().create(body=metadata, media_body=media, fields="id").execute()
-
-
-def apply_best_effort_ui_filters(grid, page):
-    """Keep the original UI filter attempts; Python checks remain authoritative."""
-    try:
-        grid.get_by_test_id("filter-token").nth(3).click()
-        page.wait_for_timeout(800)
-
-        if not grid.locator(".FauxCheckbox-sc-1yuna8r-0 > svg").first.is_visible():
-            if grid.get_by_test_id("filter-token").nth(4).is_visible():
-                grid.get_by_test_id("filter-token").nth(4).click()
-                page.wait_for_timeout(800)
-
-        skill_checkbox = grid.locator(
-            '[id="-1815748261"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg'
-        )
-        if skill_checkbox.is_visible():
-            skill_checkbox.click(force=True)
-        else:
-            grid.locator(".FauxCheckbox-sc-1yuna8r-0 > svg").first.click(force=True)
-        grid.get_by_role("button", name="Done").click()
-        page.wait_for_timeout(1000)
-    except Exception as error:
-        print(f"Warning: Issue clicking Skill Name filter: {error}", flush=True)
-
-    try:
-        grid.get_by_role("button", name="is >=").click()
-        page.wait_for_timeout(500)
-        grid.get_by_test_id("single-number").click()
-        grid.get_by_test_id("single-number").fill("90")
-        grid.locator("body").click(force=True)
-        page.wait_for_timeout(1000)
-    except Exception as error:
-        print(f"Warning: Issue setting >= 90 filter: {error}", flush=True)
-
-    try:
-        grid.get_by_role("button", name="is any value").nth(4).click()
-        page.wait_for_timeout(1000)
-        grid.get_by_role("combobox").nth(1).click()
-        page.wait_for_timeout(500)
-        if grid.get_by_role("option", name="doesn't contain", exact=True).is_visible():
-            grid.get_by_role("option", name="doesn't contain", exact=True).click()
-        else:
-            page.keyboard.type("doesn't contain")
-            page.keyboard.press("Enter")
-        page.wait_for_timeout(800)
-
-        if not grid.locator(".FauxCheckbox-sc-1yuna8r-0").first.is_visible():
-            any_value = grid.get_by_label("any value").first
-            if any_value.is_visible():
-                any_value.click()
-            elif grid.get_by_text("any value", exact=True).first.is_visible():
-                grid.get_by_text("any value", exact=True).first.click()
-            page.wait_for_timeout(800)
-
-        selectors = [
-            '.FauxCheckbox-sc-1yuna8r-0 > svg',
-            '.FauxCheckbox-sc-1yuna8r-0.YZEGd > svg',
-            '[id="-1116953908"] > .Flex-sc-1ak395a-0',
-            '[id="898302833"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-            '[id="2085989673"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-            '[id="272370864"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-            '[id="548446974"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-            '[id="75779"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0',
-            '[id="-1670000171"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-            '[id="-1798048617"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-            '[id="1917852010"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-            '[id="1614167563"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
-        ]
-        for selector in selectors:
-            grid.locator(selector).first.click(force=True)
-        grid.get_by_role("button", name="Done").click()
-        page.wait_for_timeout(1000)
-    except Exception as error:
-        print(f"Warning: Issue setting Disposition filters: {error}", flush=True)
 
 
 def visible_rows(grid):
@@ -228,9 +153,12 @@ def download_transcript(grid, transcripts_frame, page, call_id):
             page.wait_for_timeout(800)
             button.click(force=True, timeout=8000)
             page.wait_for_timeout(1000)
-        menu.click(force=True, timeout=8000)
+        menu.click(timeout=8000)
         opened = True
-        page.wait_for_timeout(3000)
+        stage = "waiting for the transcript view"
+        transcripts_frame.get_by_test_id("Dropdown").get_by_role("button", name="Transcript").wait_for(
+            state="visible", timeout=15000
+        )
         stage = "opening the transcript download menu"
         transcripts_frame.get_by_test_id("Dropdown").get_by_role("button", name="Transcript").click(timeout=8000)
         page.wait_for_timeout(1000)
@@ -308,10 +236,9 @@ def run_hourly_extraction():
             date_button = grid.get_by_role("button", name=re.compile(r"^(Last 7 Days|Today|Yesterday)$")).first
             date_button.click(timeout=10000)
             grid.get_by_role("menuitem", name=DATE_FILTER, exact=True).click(timeout=10000)
-            apply_best_effort_ui_filters(grid, page)
             grid.get_by_role("button", name="Update").click(timeout=10000)
             page.wait_for_timeout(6000)
-            print(f"Date filter: {DATE_FILTER}. Other Five9 UI filters may restrict results.")
+            print(f"Date filter: {DATE_FILTER}. Existing Five9 UI filters may restrict results; clear unintended filters before running.")
             print("Python rules: Customer Care campaign and skill; talk time >100 seconds; excluded dispositions.")
             page.screenshot(path="debug_grid_state.png", full_page=True)
             print("Saved debug_grid_state.png.", flush=True)
@@ -401,4 +328,3 @@ if __name__ == "__main__":
     except Exception as error:
         print(f"Extraction failed: {error}", file=sys.stderr)
         sys.exit(1)
-
