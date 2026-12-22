@@ -136,7 +136,7 @@ def apply_best_effort_ui_filters(grid, page):
             '[id="1614167563"] > .Flex-sc-1ak395a-0 > .FauxCheckbox-sc-1yuna8r-0 > svg',
         ]
         for selector in selectors:
-            grid.locator(selector).click(force=True)
+            grid.locator(selector).first.click(force=True)
         grid.get_by_role("button", name="Done").click()
         page.wait_for_timeout(1000)
     except Exception as error:
@@ -213,19 +213,36 @@ def close_transcript(transcripts_frame, page):
 
 
 def download_transcript(grid, transcripts_frame, page, call_id):
-    button = grid.get_by_role("button", name=re.compile(rf"\b{re.escape(call_id)}\b")).first
-    button.scroll_into_view_if_needed(timeout=5000)
-    button.click(force=True, timeout=8000)
-    menu = grid.get_by_role("menuitem", name=re.compile("View Transcript", re.I)).first
-    menu.click(force=True, timeout=8000)
+    stage = "opening the call menu"
+    opened = False
     try:
+        button = grid.get_by_role("button", name=re.compile(rf"\b{re.escape(call_id)}\b")).first
+        button.scroll_into_view_if_needed(timeout=5000)
+        button.click(force=True, timeout=8000)
+        page.wait_for_timeout(1000)
+        stage = "opening View Transcript"
+        menu = grid.get_by_role("menuitem", name=re.compile("View Transcript", re.I)).first
+        if not menu.is_visible():
+            page.mouse.move(500, 400)
+            page.mouse.wheel(delta_x=0, delta_y=250)
+            page.wait_for_timeout(800)
+            button.click(force=True, timeout=8000)
+            page.wait_for_timeout(1000)
+        menu.click(force=True, timeout=8000)
+        opened = True
+        page.wait_for_timeout(3000)
+        stage = "opening the transcript download menu"
         transcripts_frame.get_by_test_id("Dropdown").get_by_role("button", name="Transcript").click(timeout=8000)
+        page.wait_for_timeout(1000)
+        stage = "downloading the transcript"
         with page.expect_download(timeout=15000) as download_info:
             transcripts_frame.get_by_role("menuitem", name="Download Transcript").click(force=True, timeout=8000)
         download = download_info.value
+        stage = "checking the downloaded filename"
         filename = Path(download.suggested_filename).name
         if not re.fullmatch(rf".*_{re.escape(call_id)}\.txt", filename, re.I):
             raise RuntimeError("Downloaded filename does not match the call ID.")
+        stage = "reading the downloaded transcript"
         with tempfile.TemporaryDirectory(prefix="five9-transcript-") as directory:
             filepath = Path(directory) / filename
             download.save_as(str(filepath))
@@ -233,8 +250,22 @@ def download_transcript(grid, transcripts_frame, page, call_id):
         if not content.strip():
             raise RuntimeError("Downloaded transcript is empty.")
         return filename, content
+    except Exception as error:
+        try:
+            page.screenshot(path="transcript_failure.png", full_page=True)
+            print("Saved transcript_failure.png before closing the transcript.", file=sys.stderr)
+        except Exception as screenshot_error:
+            print(f"Could not capture transcript failure screenshot ({type(screenshot_error).__name__}).", file=sys.stderr)
+        raise RuntimeError(f"Call {call_id}: failed while {stage} ({type(error).__name__}).") from error
     finally:
-        close_transcript(transcripts_frame, page)
+        if opened:
+            if sys.exc_info()[0] is None:
+                close_transcript(transcripts_frame, page)
+            else:
+                try:
+                    close_transcript(transcripts_frame, page)
+                except Exception as cleanup_error:
+                    print(f"Could not close transcript ({type(cleanup_error).__name__}).", file=sys.stderr)
 
 
 def run_hourly_extraction():
@@ -317,11 +348,13 @@ def run_hourly_extraction():
                         if is_already_in_drive(drive, call_id):
                             counts["already_in_drive"] += 1
                         else:
+                            filename, content = download_transcript(grid, transcripts_frame, page, call_id)
                             try:
-                                filename, content = download_transcript(grid, transcripts_frame, page, call_id)
                                 upload_transcript_to_drive(drive, filename, content)
                             except Exception as error:
-                                raise RuntimeError(f"Download or upload failed for call {call_id}; rerun to retry.") from error
+                                status = getattr(getattr(error, "resp", None), "status", None)
+                                detail = f", HTTP {status}" if isinstance(status, int) else ""
+                                raise RuntimeError(f"Call {call_id}: Drive upload failed ({type(error).__name__}{detail}). Rerun to retry.") from error
                             counts["uploaded"] += 1
                     processed_ids.add(call_id)
                     if len(processed_ids) % 25 == 0:
@@ -368,3 +401,4 @@ if __name__ == "__main__":
     except Exception as error:
         print(f"Extraction failed: {error}", file=sys.stderr)
         sys.exit(1)
+
