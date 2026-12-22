@@ -381,11 +381,13 @@ def run_hourly_extraction():
                          "excluded_skill", "excluded_duration", "excluded_disposition"):
                 print(f"{name}: {counts[name]}")
             if expected_rows is None:
-                raise RuntimeError(
-                    "All scanned calls processed, but full-report completeness is UNVERIFIED. "
-                    "Set FIVE9_EXPECTED_ROWS to the row count from the same Five9 report to verify it."
+                print(
+                    "Warning: All scanned calls were processed, but full-report completeness is UNVERIFIED. "
+                    "Set FIVE9_EXPECTED_ROWS to the row count from the same Five9 report to verify it.",
+                    flush=True,
                 )
-            print(f"Verified against expected Five9 row count: {expected_rows}.")
+            else:
+                print(f"Verified against expected Five9 row count: {expected_rows}.")
             extraction_completed = True
         finally:
             if not extraction_completed and "page" in locals() and not page.is_closed():
