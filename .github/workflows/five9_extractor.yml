@@ -54,3 +54,14 @@ jobs:
           HEADLESS_MODE: "true"
         run: |
           python -u fetch_transcripts.py
+
+      - name: Upload Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: five9-screenshots
+          path: |
+            error_screenshot.png
+            debug_grid_state.png
+            transcript_failure.png
+          retention-days: 7
